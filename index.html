@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Three.js 메타버스 채팅</title>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/examples/js/loaders/GLTFLoader.js"></script>
+</head>
+<body style="margin:0; overflow:hidden;">
+  <div id="chatContainer" style="position:absolute; top:10px; left:10px; background:#fff; padding:10px;">
+    <h3>방 목록</h3>
+    <ul id="roomList"></ul>
+    <h3>채팅</h3>
+    <div id="chat" style="height:150px; overflow-y:auto; border:1px solid #ccc;"></div>
+    <input id="msg" placeholder="메시지 입력">
+    <button onclick="sendMessage()">전송</button>
+  </div>
+
+  <!-- 📱 터치 컨트롤 영역 -->
+  <div id="controls" style="position:fixed; bottom:120px; left:10px; z-index:100;">
+    <button onclick="move('up')">⬆️</button><br>
+    <button onclick="move('left')">⬅️</button>
+    <button onclick="move('down')">⬇️</button>
+    <button onclick="move('right')">➡️</button>
+  </div>
+
+  <script>
+    // Socket.io 연결
+    const socket = io();
+    let nickname = prompt("닉네임을 입력하세요:");
+    let currentRoom = null;
+
+    socket.emit('getRooms');
+    socket.on('roomList', rooms => {
+      const list = document.getElementById('roomList');
+      list.innerHTML = "";
+      rooms.forEach(room => {
+        const li = document.createElement('li');
+        li.textContent = room;
+        li.style.cursor = "pointer";
+        li.onclick = () => joinRoom(room);
+        list.appendChild(li);
+      });
+    });
+
+    function joinRoom(room) {
+      socket.emit('joinRoom', room);
+    }
+
+    socket.on('joinedRoom', room => {
+      currentRoom = room;
+      document.getElementById('chat').innerHTML += `<p>👉 ${room} 방에 입장했습니다</p>`;
+      loadMap(room); // 방마다 다른 맵 불러오기
+    });
+
+    socket.on('chatMessage', ({nickname, message}) => {
+      document.getElementById('chat').innerHTML += `<p><b>${nickname}:</b> ${message}</p>`;
+    });
+
+    function sendMessage() {
+      const msg = document.getElementById('msg').value;
+      if (currentRoom) {
+        socket.emit('chatMessage', {room: currentRoom, nickname, message: msg});
+        document.getElementById('msg').value = ""; // 입력창 초기화
+      }
+    }
+
+    // Three.js 기본 장면
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    camera.position.set(0, 2, 8);
+
+    // 조명
+    const light = new THREE.DirectionalLight(0xffffff, 1);
+    light.position.set(5, 10, 7.5);
+    scene.add(light);
+
+    // 캐릭터 로드
+    let player;
+    const textureLoader = new THREE.TextureLoader();
+    textureLoader.load('/models/player.png', texture => {
+      const spriteMaterial = new THREE.SpriteMaterial({ map: texture });
+      player = new THREE.Sprite(spriteMaterial);
+      player.scale.set(2, 2, 1);
+      scene.add(player);
+    });
+
+    // 키보드 이동
+    document.addEventListener('keydown', (event) => {
+      if (!player || !currentRoom) return;
+      if(event.key === 'w') player.position.z -= 0.2;
+      if(event.key === 's') player.position.z += 0.2;
+      if(event.key === 'a') player.position.x -= 0.2;
+      if(event.key === 'd') player.position.x += 0.2;
+
+      sendPosition();
+    });
+
+    // 📱 터치 버튼 이동
+    function move(direction) {
+      if (!player || !currentRoom) return;
+      if(direction === 'up') player.position.z -= 0.2;
+      if(direction === 'down') player.position.z += 0.2;
+      if(direction === 'left') player.position.x -= 0.2;
+      if(direction === 'right') player.position.x += 0.2;
+
+      sendPosition();
+    }
+
+    function sendPosition() {
+      socket.emit('updatePosition', {
+        room: currentRoom,
+        nickname,
+        position: {
+          x: player.position.x,
+          y: player.position.y,
+          z: player.position.z
+        }
+      });
+    }
+
+    const otherPlayers = {};
+    socket.on('updatePosition', ({nickname, position}) => {
+      if (!otherPlayers[nickname]) {
+        const textureLoader = new THREE.TextureLoader();
+        textureLoader.load('/models/player.png', texture => {
+          const spriteMaterial = new THREE.SpriteMaterial({ map: texture });
+          const sprite = new THREE.Sprite(spriteMaterial);
+          sprite.scale.set(2, 2, 1);
+          scene.add(sprite);
+          otherPlayers[nickname] = sprite;
+        });
+      }
+      if (otherPlayers[nickname]) {
+        otherPlayers[nickname].position.set(position.x, position.y, position.z);
+      }
+    });
+
+    // 방마다 다른 맵 불러오기
+    function loadMap(room) {
+      scene.children = scene.children.filter(obj => obj.type !== 'Mesh');
+      let floorColor = 0x00ff00;
+      if (room === "라운지") floorColor = 0x87ceeb;
+      if (room === "게임룸") floorColor = 0xffd700;
+
+      const floorGeometry = new THREE.PlaneGeometry(50, 50);
+      const floorMaterial = new THREE.MeshPhongMaterial({color: floorColor, side: THREE.DoubleSide});
+      const floor = new THREE.Mesh(floorGeometry, floorMaterial);
+      floor.rotation.x = Math.PI / 2;
+      floor.position.y = -0.6;
+      scene.add(floor);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    // 화면 크기 대응
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
